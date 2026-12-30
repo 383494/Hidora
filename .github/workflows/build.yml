@@ -2,7 +2,6 @@ name: Build
 
 on:
   push:
-    tags: ['v*']
   workflow_dispatch:
 
 permissions:
@@ -49,9 +48,41 @@ jobs:
           KEY_PASSWORD: ${{ secrets.SIGNING_KEY_PASSWORD || secrets.SIGNING_KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.SIGNING_KEY_ALIAS }}
         run: |
+          set -o pipefail
           set -- --lint
           [ -f release.jks ] && set -- "$@" --keystore release.jks --alias "$KEY_ALIAS"
-          docker compose run --rm -T --build apk "$@"
+          docker compose run --rm -T --build apk "$@" 2>&1 | tee build.log
+
+      - name: Summarize Build Errors
+        if: failure()
+        run: |
+          python3 - <<'PYEOF'
+          import os, re
+
+          lines = open('build.log', errors='replace').read().splitlines() if os.path.exists('build.log') else []
+          clean = [l for l in lines if 'Broken pipe' not in l]
+          err_re = re.compile(r'(^e: |error:|FAILURE:|Execution failed for task|What went wrong:|Lint found fatal|Process .* failed)')
+          idx = [i for i, l in enumerate(clean) if err_re.search(l)]
+          parts = []
+          if idx:
+              parts.append('Found {} error indicator line(s):'.format(len(idx)))
+              shown = set()
+              count = 0
+              for i in idx:
+                  if i in shown or count >= 15:
+                      continue
+                  parts.append('\n'.join(clean[max(0, i - 2):min(len(clean), i + 8)]))
+                  shown.update(range(max(0, i - 2), min(len(clean), i + 8)))
+                  count += 1
+          else:
+              parts.append('No error keywords matched; tail of build log:' if clean else 'No build.log found (failure before build).')
+              parts.append('\n'.join(clean[-60:]))
+          body = '\n\n---\n\n'.join(parts)[:13000]
+          md = '## APK build failure summary\n\n```text\n' + body + '\n```\n'
+          with open(os.environ['GITHUB_STEP_SUMMARY'], 'w') as f:
+              f.write(md)
+          print(md)
+          PYEOF
 
       - name: Remove signing key
         if: always()
